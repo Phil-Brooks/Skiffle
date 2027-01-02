@@ -262,7 +262,8 @@ type TreeRowVm =
 type TreeCacheEntry =
     { Moves: TreeRowVm array
       Total: TreeRowVm option
-      MatchingGames: int }
+      MatchingGames: int
+      MatchedPositions: (int * int) array option }
 
 type OpenDbState =
     { Id: int
@@ -461,7 +462,7 @@ type Msg =
     | PlayTreeMove of string
     | RunPositionSearch
     | DebouncedTreeDue of seqNum: int
-    | PositionSearchDone of seqNum: int * dbId: int * fenKey: string * PositionTreeSearchVm * fileMatches: FileHeaderProjection option * clipMatches: (int * int) array option
+    | PositionSearchDone of seqNum: int * dbId: int * fenKey: string * PositionTreeSearchVm * fileMatches: FileHeaderProjection option * clipMatches: (int * int) array option * cacheMatches: (int * int) array option
     | PositionSearchFailed of exn
     | SetToolTab of int
     | SelectEngine
@@ -475,6 +476,7 @@ type Msg =
 
 let mutable private dispatchRef : (Msg -> unit) option = None
 let mutable private debounceCts : CancellationTokenSource option = None
+let mutable private treeSearchCts : CancellationTokenSource option = None
 
 let private engineSession =
     new UciSession(
@@ -497,6 +499,11 @@ let private cancelTreeDebounce () =
         try c.Cancel(); c.Dispose() with _ -> ())
     debounceCts <- None
 
+let private cancelActiveTreeSearch () =
+    treeSearchCts |> Option.iter (fun c ->
+        try c.Cancel(); c.Dispose() with _ -> ())
+    treeSearchCts <- None
+
 let private scheduleTreeDebounce (seqNum: int) =
     cancelTreeDebounce ()
     let cts = new CancellationTokenSource()
@@ -512,6 +519,13 @@ let private scheduleTreeDebounce (seqNum: int) =
                     app.Dispatcher.BeginInvoke(Action(fun () -> d (DebouncedTreeDue seqNum))) |> ignore
         },
         token)
+
+let private isCancellationExn (ex: exn) =
+    match ex with
+    | :? OperationCanceledException -> true
+    | :? AggregateException as agg ->
+        agg.Flatten().InnerExceptions |> Seq.exists (fun e -> e :? OperationCanceledException)
+    | _ -> false
 
 let private isBusy (m: Model) =
     m.IsOpening || m.IsFiltering || m.IsSorting || m.IsExporting
@@ -878,7 +892,6 @@ let private copyGameIdsToClipbase (state: OpenDbState) (existingClipHeaders: Gam
     let entries = getFileEntries state
     let names = getFileNamebase state
 
-    // Build consistent Clipbase player IDs across copies from any number of source databases
     let playerIds = Dictionary<string, int>(StringComparer.Ordinal)
     let mutable nextPlayerId = 0
     for h in existingClipHeaders do
@@ -1070,65 +1083,119 @@ let private searchClipbasePositionTree (clipbaseHeaders: GameHeaderVm array) (cl
             invalidOp (sprintf "Clipbase game %d has empty SG4 data." entry.GameIndex)
         decodeGameBytes gameData
 
-    let tree = searchPositionTreeEntries entries fen loadGame
+    let tree : PositionTreeResult = searchPositionTreeEntries entries fen loadGame
     { MatchingGames = tree.MatchingGames
       FilteredTotal = tree.MatchedPositions.Length
       TotalRow = tree.TotalRow
       Moves = tree.Moves },
     tree.MatchedPositions
 
-let private searchTreeAsync (dbState: OpenDbState option) (clipbaseHeaders: GameHeaderVm array) (clipbaseGameData: byte array array) (fen: string) (fenKey: string) (updateFilter: bool) (seqNum: int) (dbId: int) () =
+let private searchTreeAsync (dbState: OpenDbState option) (clipbaseHeaders: GameHeaderVm array) (clipbaseGameData: byte array array) (fen: string) (fenKey: string) (updateFilter: bool) (seqNum: int) (dbId: int) (ct: CancellationToken) () =
     async {
         match dbState with
         | Some state ->
             let entries = getFileEntries state
             let namebase = getFileNamebase state
-            let tree = searchPositionTreeFile (state.Path + ".sg4") entries fen
+            let tree : PositionTreeResult= searchPositionTreeFileCancellable (state.Path + ".sg4") entries fen ct
             let filteredTotal =
                 if updateFilter then tree.MatchedPositions.Length
                 else state.Filtered
             let projection =
-                { VisibleHeaders = MatchedFileGames tree.MatchedPositions
-                  Entries = entries
-                  Namebase = namebase }
+                if updateFilter then
+                    Some
+                        { VisibleHeaders = MatchedFileGames tree.MatchedPositions
+                          Entries = entries
+                          Namebase = namebase }
+                else None
+            let cacheMatches =
+                if tree.MatchedPositions.Length <= 500000 then Some tree.MatchedPositions
+                else None
             let vm =
                 { MatchingGames = tree.MatchingGames
                   FilteredTotal = filteredTotal
                   TotalRow = tree.TotalRow
                   Moves = tree.Moves }
-            return seqNum, dbId, fenKey, vm, Some projection, None
+            return seqNum, dbId, fenKey, vm, projection, None, cacheMatches
         | None ->
             let vm, matches = searchClipbasePositionTree clipbaseHeaders clipbaseGameData fen
             let clipMatches = if updateFilter then Some matches else None
-            return seqNum, dbId, fenKey, vm, None, clipMatches
+            let cacheMatches =
+                if matches.Length <= 500000 then Some matches
+                else None
+            return seqNum, dbId, fenKey, vm, None, clipMatches, cacheMatches
     }
+
+let private applyTreeCacheHit (treeDbId: int) (cached: TreeCacheEntry) (model: Model) =
+    let applyFilter = shouldApplyPositionFilter model
+    let m1 =
+        { model with
+            SearchSeq = model.SearchSeq + 1
+            PendingTreeSearch = false
+            IsSearching = false
+            TreeMoves = cached.Moves
+            TreeTotal = cached.Total
+            TreeStatus = sprintf "%s games (cached)" (cached.MatchingGames.ToString("N0")) }
+    if applyFilter then
+        match cached.MatchedPositions with
+        | Some pairs ->
+            let m2 =
+                if treeDbId = 0 then
+                    { m1 with ClipbaseVisible = pairs }
+                else
+                    match findOpenDb treeDbId m1.OpenDbs with
+                    | Some state ->
+                        let proj =
+                            { VisibleHeaders = MatchedFileGames pairs
+                              Entries = getFileEntries state
+                              Namebase = getFileNamebase state }
+                        m1 |> withDbFiltered treeDbId pairs.Length |> withFileHeaderProjection treeDbId proj
+                    | None -> m1
+                |> withDbSort treeDbId None false
+            if treeDbId = m2.ActiveDbId then
+                let headerProvider = activeHeaderProvider treeDbId m2
+                { m2 with
+                    Games = VirtualGameList(pairs.Length, headerProvider)
+                    SelectedIndex = -1
+                    SortStatus = "" }, Cmd.none
+            else
+                m2, Cmd.none
+        | None -> m1, Cmd.none
+    else
+        m1, Cmd.none
+
+let private tryGetTreeCache (treeDbId: int) (fenKey: string) (model: Model) =
+    match model.TreeCache.TryGetValue((treeDbId, fenKey)) with
+    | true, cached ->
+        if not (shouldApplyPositionFilter model) || cached.MatchedPositions.IsSome then Some cached
+        else None
+    | false, _ -> None
 
 let private startTreeSearchNow (model: Model) =
     cancelTreeDebounce ()
     match resolveTreeDbId model with
     | Some treeDbId when dbTotalById treeDbId model > 0 ->
         let fenKey = normalizeFenKey model.PosState.Fen
-        match (if not model.FilterByPosition then model.TreeCache.TryGetValue((treeDbId, fenKey)) else false, Unchecked.defaultof<_>) with
-        | true, cached ->
-            { model with
-                SearchSeq = model.SearchSeq + 1
-                PendingTreeSearch = false
-                IsSearching = false
-                TreeMoves = cached.Moves
-                TreeTotal = cached.Total
-                TreeStatus = sprintf "%s games (cached)" (cached.MatchingGames.ToString("N0")) }, Cmd.none
-        | _ ->
+        match tryGetTreeCache treeDbId fenKey model with
+        | Some cached ->
+            cancelActiveTreeSearch ()
+            applyTreeCacheHit treeDbId cached model
+        | None ->
             let nextSeq = model.SearchSeq + 1
             if model.IsSearching then
+                cancelActiveTreeSearch ()
                 { model with SearchSeq = nextSeq; PendingTreeSearch = true; TreeStatus = "Updating Tree..." }, Cmd.none
             else
+                cancelActiveTreeSearch ()
+                let cts = new CancellationTokenSource()
+                treeSearchCts <- Some cts
+                let applyFilter = shouldApplyPositionFilter model
                 { model with
                     SearchSeq = nextSeq
                     IsSearching = true
                     PendingTreeSearch = false
                     TreeStatus = "Updating Tree..." },
                 Cmd.OfAsync.either
-                    (searchTreeAsync (findOpenDb treeDbId model.OpenDbs) model.ClipbaseGameHeaders model.ClipbaseGameData model.PosState.Fen fenKey (shouldApplyPositionFilter model) nextSeq treeDbId)
+                    (searchTreeAsync (findOpenDb treeDbId model.OpenDbs) model.ClipbaseGameHeaders model.ClipbaseGameData model.PosState.Fen fenKey applyFilter nextSeq treeDbId cts.Token)
                     ()
                     PositionSearchDone
                     PositionSearchFailed
@@ -1142,16 +1209,14 @@ let private scheduleAutoTree (model: Model) =
         match resolveTreeDbId model with
         | Some treeDbId when dbTotalById treeDbId model > 0 ->
             let fenKey = normalizeFenKey model.PosState.Fen
-            match (if not model.FilterByPosition then model.TreeCache.TryGetValue((treeDbId, fenKey)) else false, Unchecked.defaultof<_>) with
-            | true, cached ->
+            match tryGetTreeCache treeDbId fenKey model with
+            | Some cached ->
                 cancelTreeDebounce ()
-                { model with
-                    SearchSeq = model.SearchSeq + 1
-                    PendingTreeSearch = false
-                    TreeMoves = cached.Moves
-                    TreeTotal = cached.Total
-                    TreeStatus = sprintf "%s games (cached)" (cached.MatchingGames.ToString("N0")) }, Cmd.none
-            | _ ->
+                cancelActiveTreeSearch ()
+                applyTreeCacheHit treeDbId cached model
+            | None ->
+                if model.IsSearching then
+                    cancelActiveTreeSearch ()
                 let nextSeq = model.SearchSeq + 1
                 scheduleTreeDebounce nextSeq
                 { model with
@@ -1426,6 +1491,8 @@ let update msg model =
             match findOpenDb closingId model.OpenDbs with
             | None -> model, Cmd.none
             | Some _ ->
+                if model.TreeDbId = Some closingId || (model.TreeDbId.IsNone && model.ActiveDbId = closingId) then
+                    cancelActiveTreeSearch ()
                 invalidateTreeCacheForDb closingId model.TreeCache
                 let idxToRemove =
                     model.TreeDbChoices
@@ -1445,6 +1512,7 @@ let update msg model =
 
     | ExitClicked ->
         cancelTreeDebounce ()
+        cancelActiveTreeSearch ()
         engineSession.Shutdown()
         Application.Current.Shutdown()
         model, Cmd.none
@@ -1546,6 +1614,7 @@ let update msg model =
         if enabled then startTreeSearchNow nextModel
         else
             cancelTreeDebounce ()
+            cancelActiveTreeSearch ()
             { nextModel with PendingTreeSearch = false }, Cmd.none
 
     | PlayTreeMove uci ->
@@ -1765,7 +1834,7 @@ let update msg model =
         else
             model, Cmd.none
 
-    | PositionSearchDone (seqNum, treeDbId, fenKey, res, fileMatches, clipMatches) ->
+    | PositionSearchDone (seqNum, treeDbId, fenKey, res, fileMatches, clipMatches, cacheMatches) ->
         let moves = res.Moves |> Array.map toTreeRowVm
         let tot = res.TotalRow |> Option.map toTreeRowVm
         if model.TreeCache.Count > 128 then
@@ -1773,7 +1842,8 @@ let update msg model =
         model.TreeCache[(treeDbId, fenKey)] <-
             { Moves = moves
               Total = tot
-              MatchingGames = res.MatchingGames }
+              MatchingGames = res.MatchingGames
+              MatchedPositions = cacheMatches }
 
         let baseModel = { model with IsSearching = false }
         let updated =
@@ -1784,7 +1854,7 @@ let update msg model =
                         TreeMoves = moves
                         TreeTotal = tot
                         TreeStatus = sprintf "%s games" (res.MatchingGames.ToString("N0")) }
-                if m1.FilterByPosition then
+                if shouldApplyPositionFilter m1 then
                     let m2 =
                         m1
                         |> withDbFiltered treeDbId res.FilteredTotal
@@ -1814,10 +1884,17 @@ let update msg model =
             updated, Cmd.none
 
     | PositionSearchFailed ex ->
-        { model with
-            IsSearching = false
-            PendingTreeSearch = false
-            TreeStatus = sprintf "Search error: %s" ex.Message }, Cmd.none
+        if isCancellationExn ex then
+            let baseModel = { model with IsSearching = false }
+            if baseModel.PendingTreeSearch && baseModel.AutoRefreshTree then
+                startTreeSearchNow baseModel
+            else
+                baseModel, Cmd.none
+        else
+            { model with
+                IsSearching = false
+                PendingTreeSearch = false
+                TreeStatus = sprintf "Search error: %s" ex.Message }, Cmd.none
 
     | SetToolTab tabIdx ->
         { model with SelectedToolTab = tabIdx }, Cmd.none
@@ -2051,6 +2128,7 @@ let main _ =
         dispatchRef |> Option.iter (fun d -> d (SwitchDb slotId))))
     win.Closed.Add(fun _ ->
         cancelTreeDebounce ()
+        cancelActiveTreeSearch ()
         engineSession.Shutdown())
     Program.mkProgramWpf init update bindings
     |> Program.runWindow win

@@ -102,11 +102,42 @@ type ChessPosition() =
     let getList (c: int) = if c = White then list0 else list1
 
     member _.Board = board
+    member private _.InternalMaterial : int array = material
+    member _.Count0 = count[0]
+    member _.Count1 = count[1]
+    member _.PawnCount0 = material[int WP]
+    member _.PawnCount1 = material[int BP]
     member _.ToMove with get() = toMove and set v = toMove <- v
     member _.EpTarget with get() = epTarget and set v = epTarget <- v
     member _.Castling with get() = castling and set v = castling <- v
     member _.HalfMoveClock with get() = halfMoveClock and set v = halfMoveClock <- v
     member _.PlyCounter with get() = plyCounter and set v = plyCounter <- v
+
+    member _.CanReach(target: ChessPosition) =
+        count[0] >= target.Count0 &&
+        count[1] >= target.Count1 &&
+        material[int WP] >= target.PawnCount0 &&
+        material[int BP] >= target.PawnCount1
+
+    member _.MatchesExact(target: ChessPosition) =
+        if toMove <> target.ToMove || count[0] <> target.Count0 || count[1] <> target.Count1 then
+            false
+        else
+            let tm = target.InternalMaterial
+            if material[int WP] <> tm.[int WP] || material[int BP] <> tm.[int BP] ||
+               material[int WN] <> tm.[int WN] || material[int BN] <> tm.[int BN] ||
+               material[int WB] <> tm.[int WB] || material[int BB] <> tm.[int BB] ||
+               material[int WR] <> tm.[int WR] || material[int BR] <> tm.[int BR] ||
+               material[int WQ] <> tm.[int WQ] || material[int BQ] <> tm.[int BQ] then
+                false
+            else
+                let tb = target.Board
+                let mutable eq = true
+                let mutable sq = 0
+                while eq && sq < 64 do
+                    if board[sq] <> tb[sq] then eq <- false
+                    sq <- sq + 1
+                eq
 
     member _.GetPieceSquare(c: int, pieceNum: int) =
         let arr = getList c
@@ -118,7 +149,7 @@ type ChessPosition() =
         Array.Copy(list0, copy.InternalList0, 16)
         Array.Copy(list1, copy.InternalList1, 16)
         Array.Copy(listPos, copy.InternalListPos, 64)
-        Array.Copy(count, copy.InternalCount, 2)
+        copy.SetCounts(count[0], count[1])
         Array.Copy(material, copy.InternalMaterial, 16)
         copy.ToMove <- toMove
         copy.EpTarget <- epTarget
@@ -131,8 +162,9 @@ type ChessPosition() =
     member private _.InternalList0 = list0
     member private _.InternalList1 = list1
     member private _.InternalListPos = listPos
-    member private _.InternalCount = count
-    member private _.InternalMaterial = material
+    member private _.SetCounts(c0: int, c1: int) =
+        count[0] <- c0
+        count[1] <- c1
 
     member _.Clear() =
         Array.Fill(board, EmptyPiece)

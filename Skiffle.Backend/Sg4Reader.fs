@@ -5,6 +5,8 @@ open System.Collections.Generic
 open System.Diagnostics
 open System.IO
 open System.Text
+open System.Threading
+open System.Threading.Tasks
 open Skiffle.Backend.ChessCore
 open Skiffle.Backend.Si4Reader
 open Skiffle.Backend.Sn4Reader
@@ -404,12 +406,6 @@ type private PositionTreeAccumulator() =
     member val EloSum = 0L with get, set
     member val EloCount = 0 with get, set
 
-let private samePosition (left: ChessPosition) (right: ChessPosition) =
-    left.ToMove = right.ToMove
-    && left.Castling = right.Castling
-    && left.EpTarget = right.EpTarget
-    && Array.forall2 (=) left.Board right.Board
-
 let private findPosition (target: ChessPosition) (game: DecodedGame) =
     let position = ChessPosition()
     match game.StartFen with
@@ -417,8 +413,10 @@ let private findPosition (target: ChessPosition) (game: DecodedGame) =
     | None -> position.StdStart()
 
     let rec search (ply: int) (moves: DecodedMove list) =
-        if samePosition target position then
+        if position.MatchesExact(target) then
             Some (ply, List.tryHead moves)
+        elif not (position.CanReach(target)) then
+            None
         else
             match moves with
             | [] -> None
@@ -428,18 +426,18 @@ let private findPosition (target: ChessPosition) (game: DecodedGame) =
 
     search 0 game.Root.Moves
 
-let private addPositionTreeStats (acc: PositionTreeAccumulator) (entry: PositionTreeEntry) =
+let private addPositionTreeStats (acc: PositionTreeAccumulator) (resultCode: int) (whiteElo: int) (blackElo: int) =
     acc.Games <- acc.Games + 1
-    match entry.ResultCode with
+    match resultCode with
     | 1 -> acc.WhiteWins <- acc.WhiteWins + 1
     | 2 -> acc.BlackWins <- acc.BlackWins + 1
     | 3 -> acc.Draws <- acc.Draws + 1
     | _ -> ()
 
     let averageElo =
-        if entry.WhiteElo > 0 && entry.BlackElo > 0 then (entry.WhiteElo + entry.BlackElo) / 2
-        elif entry.WhiteElo > 0 then entry.WhiteElo
-        else entry.BlackElo
+        if whiteElo > 0 && blackElo > 0 then (whiteElo + blackElo) / 2
+        elif whiteElo > 0 then whiteElo
+        else blackElo
     if averageElo > 0 then
         acc.EloSum <- acc.EloSum + int64 averageElo
         acc.EloCount <- acc.EloCount + 1
@@ -500,8 +498,8 @@ let private searchPositionTreeCore (entries: 'Entry array) (fen: string) (toTree
                 acc.San <- san
                 acc.Uci <- uci
                 moveStats.Add(key, acc)
-            addPositionTreeStats acc entry
-            addPositionTreeStats total entry
+            addPositionTreeStats acc entry.ResultCode entry.WhiteElo entry.BlackElo
+            addPositionTreeStats total entry.ResultCode entry.WhiteElo entry.BlackElo
 
     let moves =
         moveStats
@@ -530,9 +528,222 @@ let searchPositionTree (entries: Si4Entry array) (fen: string) (loadGame: Si4Ent
               BlackElo = entry.BlackElo })
         loadGame
 
+// Fast allocation-free mainline move reader (skips tags, comments, NAGs, and variations)
+let private readNextMainlineMove (buf: byte array) (pos: byref<int>) (bufLen: int) (boardPos: ChessPosition) : SimpleMove voption =
+    let mutable found = ValueNone
+    let mutable doneScan = false
+    while not doneScan && pos < bufLen do
+        let b = buf[pos]
+        pos <- pos + 1
+        match b with
+        | EncodeNag ->
+            pos <- pos + 1
+        | EncodeComment ->
+            ()
+        | EncodeStartMarker ->
+            let mutable nest = 1
+            while nest > 0 && pos < bufLen do
+                let vb = buf[pos]
+                pos <- pos + 1
+                if vb = EncodeNag then pos <- pos + 1
+                elif vb = EncodeStartMarker then nest <- nest + 1
+                elif vb = EncodeEndMarker then nest <- nest - 1
+                elif vb = EncodeEndGame then nest <- 0
+        | EncodeEndMarker | EncodeEndGame ->
+            doneScan <- true
+        | _ ->
+            found <- ValueSome (decodeMove buf &pos b boardPos)
+            doneScan <- true
+    found
+
+let private fastMatchPosition (buf: byte array) (bufLen: int) (boardPos: ChessPosition) (target: ChessPosition) : struct (bool * int * SimpleMove voption) =
+    let mutable pos = 0
+    let mutable tagByte = buf[pos]
+    pos <- pos + 1
+    while tagByte <> 0uy && pos < bufLen do
+        if tagByte = 255uy then
+            pos <- pos + 3
+        else
+            if tagByte <= 240uy then
+                pos <- pos + int tagByte
+            let vlen = int buf[pos]
+            pos <- pos + 1 + vlen
+        tagByte <- buf[pos]
+        pos <- pos + 1
+
+    if pos >= bufLen then
+        struct (false, 0, ValueNone)
+    else
+        let gflags = buf[pos]
+        pos <- pos + 1
+        if (gflags &&& 1uy) <> 0uy then
+            let start = pos
+            while pos < bufLen && buf[pos] <> 0uy do
+                pos <- pos + 1
+            let fen = Encoding.UTF8.GetString(buf, start, pos - start)
+            if pos < bufLen then pos <- pos + 1
+            boardPos.ReadFromFEN(fen)
+        else
+            boardPos.StdStart()
+
+        if boardPos.MatchesExact(target) then
+            let nextMove = readNextMainlineMove buf &pos bufLen boardPos
+            struct (true, 0, nextMove)
+        else
+            let mutable ply = 0
+            let mutable matched = false
+            let mutable nextMove = ValueNone
+            let mutable keepGoing = boardPos.CanReach(target)
+
+            while keepGoing do
+                match readNextMainlineMove buf &pos bufLen boardPos with
+                | ValueNone ->
+                    keepGoing <- false
+                | ValueSome sm ->
+                    boardPos.DoSimpleMove(sm)
+                    ply <- ply + 1
+                    if boardPos.MatchesExact(target) then
+                        matched <- true
+                        nextMove <- readNextMainlineMove buf &pos bufLen boardPos
+                        keepGoing <- false
+                    elif not (boardPos.CanReach(target)) then
+                        keepGoing <- false
+
+            struct (matched, ply, nextMove)
+
+type private WorkerTreeOutput =
+    { Matches: int
+      MatchedPositions: ResizeArray<int * int>
+      MoveStats: Dictionary<int * int * byte, PositionTreeAccumulator>
+      TotalAcc: PositionTreeAccumulator }
+
+let searchPositionTreeFileCancellable (sg4Path: string) (entries: Si4Entry array) (fen: string) (ct: CancellationToken) : PositionTreeResult =
+    if isNull entries then nullArg "entries"
+    if String.IsNullOrWhiteSpace fen then invalidArg "fen" "FEN cannot be empty."
+
+    let target = ChessPosition()
+    target.ReadFromFEN(fen)
+
+    if entries.Length = 0 then
+        { MatchingGames = 0
+          MatchedPositions = [||]
+          TotalRow = None
+          Moves = [||] }
+    else
+        let workerCount =
+            if entries.Length < 4096 then 1
+            else min 8 (max 2 Environment.ProcessorCount)
+
+        let chunkSize = (entries.Length + workerCount - 1) / workerCount
+        let tasks =
+            Array.init workerCount (fun workerIdx ->
+                let startIdx = workerIdx * chunkSize
+                let endIdx = min entries.Length (startIdx + chunkSize)
+                Task.Run(fun () ->
+                    let moveStats = Dictionary<int * int * byte, PositionTreeAccumulator>()
+                    let totalAcc = PositionTreeAccumulator()
+                    totalAcc.San <- "TOTAL"
+                    let matched = ResizeArray<int * int>()
+                    let mutable matchCount = 0
+
+                    if startIdx < endIdx then
+                        use fs = new FileStream(sg4Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1024 * 1024)
+                        let mutable buf = Array.zeroCreate<byte> 262144
+                        let boardPos = ChessPosition()
+
+                        let mutable i = startIdx
+                        while i < endIdx && not ct.IsCancellationRequested do
+                            let entry = entries[i]
+                            if entry.Length > 0 then
+                                if entry.Length > buf.Length then
+                                    buf <- Array.zeroCreate<byte> entry.Length
+                                fs.Seek(int64 entry.Offset, SeekOrigin.Begin) |> ignore
+                                fs.ReadExactly(buf, 0, entry.Length)
+
+                                let struct (isMatch, matchPly, nextSm) = fastMatchPosition buf entry.Length boardPos target
+                                if isMatch then
+                                    matchCount <- matchCount + 1
+                                    matched.Add((entry.GameIndex, min 254 matchPly))
+
+                                    let key =
+                                        match nextSm with
+                                        | ValueNone -> (NullSquare, NullSquare, EmptyPiece)
+                                        | ValueSome sm -> (sm.From, sm.To, sm.Promote)
+
+                                    let mutable acc = Unchecked.defaultof<PositionTreeAccumulator>
+                                    if not (moveStats.TryGetValue(key, &acc)) then
+                                        acc <- PositionTreeAccumulator()
+                                        moveStats.Add(key, acc)
+                                    addPositionTreeStats acc entry.ResultCode entry.WhiteElo entry.BlackElo
+                                    addPositionTreeStats totalAcc entry.ResultCode entry.WhiteElo entry.BlackElo
+                            i <- i + 1
+
+                    { Matches = matchCount
+                      MatchedPositions = matched
+                      MoveStats = moveStats
+                      TotalAcc = totalAcc }))
+
+        Task.WaitAll(tasks |> Array.map (fun t -> t :> Task))
+        ct.ThrowIfCancellationRequested()
+
+        let merged = Dictionary<int * int * byte, PositionTreeAccumulator>()
+        let grandTotal = PositionTreeAccumulator()
+        grandTotal.San <- "TOTAL"
+        let allMatched = ResizeArray<int * int>()
+        let mutable totalMatches = 0
+
+        for t in tasks do
+            let o = t.Result
+            totalMatches <- totalMatches + o.Matches
+            allMatched.AddRange(o.MatchedPositions)
+            grandTotal.Games <- grandTotal.Games + o.TotalAcc.Games
+            grandTotal.WhiteWins <- grandTotal.WhiteWins + o.TotalAcc.WhiteWins
+            grandTotal.BlackWins <- grandTotal.BlackWins + o.TotalAcc.BlackWins
+            grandTotal.Draws <- grandTotal.Draws + o.TotalAcc.Draws
+            grandTotal.EloSum <- grandTotal.EloSum + o.TotalAcc.EloSum
+            grandTotal.EloCount <- grandTotal.EloCount + o.TotalAcc.EloCount
+
+            for pair in o.MoveStats do
+                let mutable dst = Unchecked.defaultof<PositionTreeAccumulator>
+                if not (merged.TryGetValue(pair.Key, &dst)) then
+                    dst <- PositionTreeAccumulator()
+                    merged.Add(pair.Key, dst)
+                let src = pair.Value
+                dst.Games <- dst.Games + src.Games
+                dst.WhiteWins <- dst.WhiteWins + src.WhiteWins
+                dst.BlackWins <- dst.BlackWins + src.BlackWins
+                dst.Draws <- dst.Draws + src.Draws
+                dst.EloSum <- dst.EloSum + src.EloSum
+                dst.EloCount <- dst.EloCount + src.EloCount
+
+        // Compute SAN and UCI strings only once for the ~5-30 distinct moves found
+        for pair in merged do
+            let fromSq, toSq, promo = pair.Key
+            let acc = pair.Value
+            if fromSq = NullSquare then
+                acc.San <- "[end]"
+                acc.Uci <- ""
+            else
+                let sm = { From = fromSq; To = toSq; Promote = promo; IsNullMove = (fromSq = toSq) }
+                acc.San <- target.MakeSAN(sm)
+                acc.Uci <- target.MakeUCI(sm)
+
+        let moves =
+            merged
+            |> Seq.map (fun pair -> pair.Key, pair.Value)
+            |> Seq.sortWith (fun (leftKey, left) (rightKey, right) ->
+                if left.Games <> right.Games then compare right.Games left.Games
+                else compare leftKey rightKey)
+            |> Seq.mapi (fun index (_, acc) -> toPositionTreeRow (index + 1) totalMatches acc)
+            |> Seq.toArray
+
+        { MatchingGames = totalMatches
+          MatchedPositions = allMatched.ToArray()
+          TotalRow = if totalMatches > 0 then Some (toPositionTreeRow 0 totalMatches grandTotal) else None
+          Moves = moves }
+
 let searchPositionTreeFile (sg4Path: string) (entries: Si4Entry array) (fen: string) =
-    use source = new FileStream(sg4Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1024 * 1024)
-    searchPositionTree entries fen (fun entry -> readAndDecodeGameFromStream source entry.Offset entry.Length)
+    searchPositionTreeFileCancellable sg4Path entries fen CancellationToken.None
 
 let exportFilteredPgn (sg4Path: string) (entries: Si4Entry array) (names: Sn4Database) (gameIds: int array) (pgnPath: string) =
     if String.IsNullOrWhiteSpace pgnPath then invalidArg "pgnPath" "PGN path cannot be empty."
