@@ -47,7 +47,7 @@ It natively reads and writes classic Scid database files (`.si4`, `.sn4`, `.sg4`
 | **`Skiffle.Backend`** | F# (`net10.0`) | Pure .NET chess core, `.si4`/`.sn4`/`.sg4` readers & writers, game session, tree search, UCI engine runner |
 | **`Skiffle.Views`** | C# (`net10.0-windows`) | WPF XAML UI (`MainWindow`, `PlayerSearchWindow`, `PgnRichTextBox`) |
 | **`Skiffle.App`** | F# (`net10.0-windows`) | `Elmish.WPF` MVU application shell, virtualized game list, Merida SVG piece loader |
-| **`Skiffle.Tests`** | F# (`net10.0`) | Automated unit & decode verification tests *(update name if yours differs)* |
+| **`Skiffle.Backend.Tests`** | F# (`net10.0`) | Automated unit & decode verification tests |
 
 ## Requirements & Building
 
