@@ -1,0 +1,399 @@
+﻿<Window x:Class="Skiffle.Views.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:Skiffle.Views"
+        Title="{Binding Title}"
+        Cursor="{Binding WindowCursor}"
+        Height="860" Width="1480">
+    <Window.InputBindings>
+        <KeyBinding Key="Home"  Command="{Binding StartCommand}"/>
+        <KeyBinding Key="Left"  Command="{Binding BackCommand}"/>
+        <KeyBinding Key="Right" Command="{Binding ForwardCommand}"/>
+        <KeyBinding Key="End"   Command="{Binding EndCommand}"/>
+    </Window.InputBindings>
+
+    <DockPanel>
+        <!-- Top Menu Bar -->
+        <Menu DockPanel.Dock="Top" Background="#F5F5F5" BorderBrush="#D0D0D0" BorderThickness="0,0,0,1">
+            <MenuItem Header="_File">
+                <MenuItem Header="_New" Command="{Binding NewCommand}"/>
+                <MenuItem Header="_Open" Command="{Binding OpenCommand}"/>
+                <MenuItem Header="_Close" Command="{Binding CloseDbCommand}"/>
+                <Separator/>
+                <MenuItem Header="E_xit" Command="{Binding ExitCommand}"/>
+            </MenuItem>
+            <MenuItem Header="_Search">
+                <MenuItem Header="_Player..." Command="{Binding PlayerSearchCommand}"/>
+                <Separator/>
+                <MenuItem Header="_Apply Header Filter" Command="{Binding ApplyFilterCommand}"/>
+                <MenuItem Header="_Reset Filter" Command="{Binding ResetFilterCommand}"/>
+                <Separator/>
+                <MenuItem Header="Search Current _Position / Tree" Command="{Binding SearchPosCommand}"/>
+            </MenuItem>
+            <MenuItem Header="_Tools">
+                <MenuItem Header="_Flip Board" Command="{Binding FlipCommand}"/>
+                <Separator/>
+                <MenuItem Header="_Export Games..." Command="{Binding ExportGamesCommand}"/>
+                <MenuItem Header="_Inspect .si4 (F#)" Command="{Binding InspectSi4Command}"/>
+                <Separator/>
+                <MenuItem Header="_Stockfish Engine" Command="{Binding ShowStockfishTabCommand}"/>
+                <MenuItem Header="_Comment Editor" Command="{Binding ShowCommentTabCommand}"/>
+
+            </MenuItem>
+        </Menu>
+
+        <!-- Main 2-Column Split: Left (Board + PGN) | Right (Tree + Game List + Tools) -->
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="1.0*"/>
+                <ColumnDefinition Width="5"/>
+                <ColumnDefinition Width="1.45*"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- LEFT COLUMN: Board (Top) + PGN (Bottom) -->
+            <Grid Grid.Column="0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="2.2*"/>
+                    <RowDefinition Height="5"/>
+                    <RowDefinition Height="1.0*"/>
+                </Grid.RowDefinitions>
+
+                <!-- Left Top: Board Panel -->
+                <DockPanel Grid.Row="0" Background="#FFFFFF">
+                    <Border DockPanel.Dock="Top" Background="#EAEAEA" BorderBrush="#C8C8C8" BorderThickness="0,0,0,1" Padding="6,3">
+                        <DockPanel>
+                            <TextBlock Text="Board" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <Button Content="|&lt;" Command="{Binding StartCommand}" Width="34" Height="24" Margin="2,0"/>
+                                <Button Content="&lt;"  Command="{Binding BackCommand}" Width="34" Height="24" Margin="2,0"/>
+                                <Button Content="&gt;"  Command="{Binding ForwardCommand}" Width="34" Height="24" Margin="2,0"/>
+                                <Button Content="&gt;|" Command="{Binding EndCommand}" Width="34" Height="24" Margin="2,0"/>
+                                <Button Content="Flip" Command="{Binding FlipCommand}" Width="44" Height="24" Margin="8,0,0,0"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+
+                    <Border DockPanel.Dock="Bottom" Background="#F6F6F6" BorderBrush="#D0D0D0" BorderThickness="0,1,0,0" Padding="8,5">
+                        <StackPanel>
+                            <TextBlock Text="{Binding BoardHeaderLine1}" FontWeight="SemiBold" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Text="{Binding BoardHeaderLine2}" Foreground="#444444" FontSize="12" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Text="{Binding MoveStatus}" Foreground="#0044AA" FontWeight="SemiBold" FontSize="12" HorizontalAlignment="Center" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </Border>
+
+                    <Viewbox Stretch="Uniform" Margin="10,6">
+                        <StackPanel Orientation="Horizontal">
+                            <Border Width="18" Height="18"
+                                    VerticalAlignment="Top"
+                                    Margin="0,4,8,0"
+                                    BorderBrush="#222222"
+                                    BorderThickness="1"
+                                    Background="{Binding SideToMoveBrush}"/>
+
+                            <Border BorderBrush="#222222" BorderThickness="1.5">
+                                <ItemsControl ItemsSource="{Binding Squares}" Width="440" Height="440">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <UniformGrid Rows="8" Columns="8"/>
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid Background="{Binding Background}">
+                                                <Image Source="{Binding PieceImage}"
+                                                       Margin="3"
+                                                       Stretch="Uniform"/>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </Border>
+                        </StackPanel>
+                    </Viewbox>
+                </DockPanel>
+
+                <GridSplitter Grid.Row="1" Height="5" HorizontalAlignment="Stretch" Background="#DCDCDC"/>
+
+                <!-- Left Bottom: PGN Panel -->
+                <DockPanel Grid.Row="2">
+                    <Border DockPanel.Dock="Top" Background="#EAEAEA" BorderBrush="#C8C8C8" BorderThickness="0,1,0,1" Padding="6,3">
+                        <TextBlock Text="PGN" FontWeight="SemiBold"/>
+                    </Border>
+                    <local:PgnRichTextBox x:Name="PgnViewer"
+                                          ColorPgn="{Binding CurrentPgn, Mode=OneWay}"
+                                          HighlightLoc="{Binding PgnHighlightLoc, Mode=OneWay}"
+                                          MoveClicked="PgnViewer_MoveClicked"/>
+                </DockPanel>
+            </Grid>
+
+            <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch" Background="#DCDCDC"/>
+
+            <!-- RIGHT COLUMN: Tree (Top) + Game List & DB Switcher (Middle) + Tabbed Tools (Bottom) -->
+            <Grid Grid.Column="2">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="1.05*"/>
+                    <RowDefinition Height="5"/>
+                    <RowDefinition Height="1.75*"/>
+                    <RowDefinition Height="5"/>
+                    <RowDefinition Height="0.95*"/>
+                </Grid.RowDefinitions>
+
+                <!-- Right Top: Tree Panel -->
+                <DockPanel Grid.Row="0">
+                    <Border DockPanel.Dock="Top" Background="#EAEAEA" BorderBrush="#C8C8C8" BorderThickness="0,0,0,1" Padding="6,3">
+                        <DockPanel>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="Tree" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                <ComboBox ItemsSource="{Binding TreeDbChoices}"
+                                          DisplayMemberPath="Label"
+                                          SelectedIndex="{Binding SelectedTreeDbIndex, Mode=TwoWay}"
+                                          Width="140"
+                                          Height="22"
+                                          Padding="6,1"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <TextBlock Text="{Binding TreeStatus}"
+                                           Foreground="{Binding TreeStatusColor}"
+                                           FontWeight="SemiBold"
+                                           VerticalAlignment="Center"
+                                           Margin="0,0,10,0"/>
+                                <CheckBox Content="Auto Refresh"
+                                          IsChecked="{Binding AutoRefreshTree, Mode=TwoWay}"
+                                          VerticalAlignment="Center"
+                                          Margin="0,0,10,0"/>
+                                <CheckBox Content="Adjust Filter"
+                                          IsChecked="{Binding FilterByPosition, Mode=TwoWay}"
+                                          VerticalAlignment="Center"
+                                          Margin="0,0,8,0"/>
+                                <Button Content="Search Position"
+                                        Command="{Binding SearchPosCommand}"
+                                        Padding="8,2"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+
+                    <!-- Slim animated bar when Tree search is running -->
+                    <ProgressBar DockPanel.Dock="Top"
+                                 IsIndeterminate="True"
+                                 Height="3"
+                                 BorderThickness="0"
+                                 Visibility="{Binding TreeProgressVisibility}"/>
+
+                    <!-- TOTAL summary row pinned at bottom of Tree -->
+                    <Border DockPanel.Dock="Bottom"
+                            Visibility="{Binding TreeTotalVisibility}"
+                            Background="#F4F4F4"
+                            BorderBrush="#B0B0B0"
+                            BorderThickness="0,1,0,0"
+                            Padding="4,3"
+                            Opacity="{Binding TreeOpacity}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="52"/>
+                                <ColumnDefinition Width="58"/>
+                                <ColumnDefinition Width="105"/>
+                                <ColumnDefinition Width="102"/>
+                                <ColumnDefinition Width="62"/>
+                                <ColumnDefinition Width="52"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="TOTAL:" FontWeight="Bold" FontFamily="Consolas" VerticalAlignment="Center"/>
+                            <TextBlock Grid.Column="1" Text="" VerticalAlignment="Center"/>
+                            <TextBlock Grid.Column="2" Text="{Binding TreeTotal.FreqText}" FontWeight="Bold" FontFamily="Consolas" VerticalAlignment="Center"/>
+                            <Border Grid.Column="3" Height="11" Width="92" HorizontalAlignment="Left" BorderBrush="#333333" BorderThickness="1">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="{Binding TreeTotal.WhiteBar}"/>
+                                        <ColumnDefinition Width="{Binding TreeTotal.DrawBar}"/>
+                                        <ColumnDefinition Width="{Binding TreeTotal.BlackBar}"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Rectangle Grid.Column="0" Fill="#FFFFFF"/>
+                                    <Rectangle Grid.Column="1" Fill="#B4B4B4"/>
+                                    <Rectangle Grid.Column="2" Fill="#1E1E1E"/>
+                                </Grid>
+                            </Border>
+                            <TextBlock Grid.Column="4" Text="{Binding TreeTotal.ScoreText}" FontWeight="Bold" FontFamily="Consolas" HorizontalAlignment="Right" Padding="0,0,8,0" VerticalAlignment="Center"/>
+                            <TextBlock Grid.Column="5" Text="{Binding TreeTotal.DrawText}" FontWeight="Bold" FontFamily="Consolas" HorizontalAlignment="Right" Padding="0,0,8,0" VerticalAlignment="Center"/>
+                            <TextBlock Grid.Column="6" Text="{Binding TreeTotal.AvgEloText}" FontWeight="Bold" FontFamily="Consolas" Padding="6,0,0,0" VerticalAlignment="Center"/>
+                        </Grid>
+                    </Border>
+
+                    <DataGrid ItemsSource="{Binding TreeMoves}"
+                              MouseLeftButtonUp="TreeGrid_MouseLeftButtonUp"
+                              Opacity="{Binding TreeOpacity}"
+                              AutoGenerateColumns="False"
+                              IsReadOnly="True"
+                              SelectionMode="Single"
+                              GridLinesVisibility="None"
+                              HeadersVisibility="Column"
+                              FontFamily="Consolas"
+                              FontSize="12.5"
+                              Cursor="Hand">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="#" Binding="{Binding RankText}" Width="52"/>
+                            <DataGridTextColumn Header="Move" Binding="{Binding Move}" Width="58"/>
+                            <DataGridTextColumn Header="Frequency" Binding="{Binding FreqText}" Width="105"/>
+                            <DataGridTemplateColumn Header="Results" Width="102">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <Border Height="11" Width="92" HorizontalAlignment="Left" BorderBrush="#333333" BorderThickness="1">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="{Binding WhiteBar}"/>
+                                                    <ColumnDefinition Width="{Binding DrawBar}"/>
+                                                    <ColumnDefinition Width="{Binding BlackBar}"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Rectangle Grid.Column="0" Fill="#FFFFFF"/>
+                                                <Rectangle Grid.Column="1" Fill="#B4B4B4"/>
+                                                <Rectangle Grid.Column="2" Fill="#1E1E1E"/>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="Score" Binding="{Binding ScoreText}" Width="62"/>
+                            <DataGridTextColumn Header="Draw" Binding="{Binding DrawText}" Width="52"/>
+                            <DataGridTextColumn Header="Avg Elo" Binding="{Binding AvgEloText}" Width="*"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </DockPanel>
+
+                <GridSplitter Grid.Row="1" Height="5" HorizontalAlignment="Stretch" Background="#DCDCDC"/>
+
+                <!-- Right Middle: Game List + Quick Filter + DB Switcher -->
+                <DockPanel Grid.Row="2">
+                    <Border DockPanel.Dock="Top" Background="#EAEAEA" BorderBrush="#C8C8C8" BorderThickness="0,1,0,1" Padding="6,3">
+                        <DockPanel>
+                            <TextBlock Text="{Binding Status}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            <TextBlock Text="{Binding SortStatus}" Foreground="#555555" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        </DockPanel>
+                    </Border>
+
+                    <!-- Clickable DB Switcher Strip (Clipbase + up to 5 open DBs) -->
+                    <Border DockPanel.Dock="Bottom" Background="#EEEEEE" BorderBrush="#C8C8C8" BorderThickness="0,1,0,0" Padding="6,4">
+                        <ItemsControl ItemsSource="{Binding DbCards}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <WrapPanel Orientation="Horizontal"/>
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Button Click="DbCard_Click"
+                                            Tag="{Binding SlotId}"
+                                            Background="{Binding CardBg}"
+                                            BorderBrush="{Binding CardBorder}"
+                                            BorderThickness="1.5"
+                                            Padding="10,3"
+                                            Margin="0,0,6,2"
+                                            Cursor="Hand">
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="12"/>
+                                            <TextBlock Text="{Binding CountText}" Foreground="#444444" FontSize="11"/>
+                                        </StackPanel>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </Border>
+
+                    <!-- Compact Filter Bar -->
+                    <Border DockPanel.Dock="Bottom" Background="#F6F6F6" BorderBrush="#D0D0D0" BorderThickness="0,1,0,0" Padding="6,4">
+                        <WrapPanel VerticalAlignment="Center">
+                            <TextBlock Text="Player:" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                            <TextBox Text="{Binding PlayerFilter, UpdateSourceTrigger=PropertyChanged}" Width="115" Margin="0,0,8,0"/>
+                            <TextBlock Text="Event:" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                            <TextBox Text="{Binding EventFilter, UpdateSourceTrigger=PropertyChanged}" Width="105" Margin="0,0,8,0"/>
+                            <TextBlock Text="Min Elo:" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                            <TextBox Text="{Binding MinEloFilter, UpdateSourceTrigger=PropertyChanged}" Width="48" Margin="0,0,8,0"/>
+                            <TextBlock Text="Year:" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                            <TextBox Text="{Binding YearFilter, UpdateSourceTrigger=PropertyChanged}" Width="48" Margin="0,0,8,0"/>
+                            <Button Content="Filter" Command="{Binding ApplyFilterCommand}" Padding="9,2" Margin="0,0,4,0"/>
+                            <Button Content="Reset" Command="{Binding ResetFilterCommand}" Padding="9,2"/>
+                        </WrapPanel>
+                    </Border>
+
+                    <!-- Virtualized Game List Table -->
+                    <DataGrid ItemsSource="{Binding Games}"
+                              SelectedIndex="{Binding SelectedIndex, Mode=TwoWay}"
+                              Sorting="GamesGrid_Sorting"
+                              CanUserSortColumns="True"
+                              AutoGenerateColumns="False"
+                              IsReadOnly="True"
+                              SelectionMode="Single"
+                              EnableRowVirtualization="True"
+                              VirtualizingPanel.IsVirtualizing="True"
+                              VirtualizingPanel.VirtualizationMode="Recycling"
+                              ScrollViewer.CanContentScroll="True"
+                              GridLinesVisibility="Horizontal"
+                              HeadersVisibility="Column">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Number" Binding="{Binding GameNumber}" SortMemberPath="Index" Width="65"/>
+                            <DataGridTextColumn Header="White" Binding="{Binding White}" Width="1.2*"/>
+                            <DataGridTextColumn Header="W Elo" Binding="{Binding WhiteElo}" Width="52"/>
+                            <DataGridTextColumn Header="Black" Binding="{Binding Black}" Width="1.2*"/>
+                            <DataGridTextColumn Header="B Elo" Binding="{Binding BlackElo}" Width="52"/>
+                            <DataGridTextColumn Header="Res" Binding="{Binding Result}" Width="48"/>
+                            <DataGridTextColumn Header="Length" Binding="{Binding Length}" Width="54"/>
+                            <DataGridTextColumn Header="Date" Binding="{Binding Date}" SortMemberPath="Date" Width="82"/>
+                            <DataGridTextColumn Header="Event" Binding="{Binding Event}" Width="1.2*"/>
+                            <DataGridTextColumn Header="Site" Binding="{Binding Site}" Width="1.0*"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </DockPanel>
+
+                <GridSplitter Grid.Row="3" Height="5" HorizontalAlignment="Stretch" Background="#DCDCDC"/>
+
+                <!-- Right Bottom: Tabbed Tools (Stockfish, Comment Editor) -->
+                <TabControl Grid.Row="4" SelectedIndex="{Binding SelectedToolTab, Mode=TwoWay}">
+                    <TabItem Header="Stockfish">
+                        <DockPanel Margin="4">
+                            <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,4">
+                                <Button Content="Select Engine..." Command="{Binding SelectEngineCommand}" Padding="8,2" Margin="0,0,6,0"/>
+                                <Button Content="{Binding EngineToggleText}" Command="{Binding ToggleEngineCommand}" FontWeight="SemiBold" Width="64" Padding="8,2" Margin="0,0,10,0"/>
+                                <TextBlock Text="Lines:" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                <ComboBox ItemsSource="{Binding MultiPvOptions}"
+                                          SelectedItem="{Binding SelectedMultiPv, Mode=TwoWay}"
+                                          Width="46"
+                                          Margin="0,0,12,0"/>
+                                <TextBlock Text="{Binding EngineSummary}" FontWeight="SemiBold" Foreground="#0044AA" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                <TextBlock Text="{Binding EnginePathLabel}" VerticalAlignment="Center" Foreground="#666666" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+
+                            <DataGrid ItemsSource="{Binding EngineLines}"
+                                      AutoGenerateColumns="False"
+                                      IsReadOnly="True"
+                                      SelectionMode="Single"
+                                      GridLinesVisibility="Horizontal"
+                                      HeadersVisibility="Column"
+                                      FontFamily="Consolas"
+                                      FontSize="12.5">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="#" Binding="{Binding LineNum}" Width="34"/>
+                                    <DataGridTextColumn Header="Depth" Binding="{Binding Depth}" Width="52"/>
+                                    <DataGridTextColumn Header="Score" Binding="{Binding Score}" Width="72"/>
+                                    <DataGridTextColumn Header="Principal Variation" Binding="{Binding Pv}" Width="*"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </DockPanel>
+                    </TabItem>
+
+                    <TabItem Header="Comment Editor">
+                        <DockPanel Margin="4">
+                            <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,0">
+                                <Button Content="Clear" Command="{Binding ClearCommentCommand}" Padding="10,2" Margin="0,0,6,0"/>
+                                <Button Content="Save Comment" Command="{Binding SaveCommentCommand}" Padding="10,2"/>
+                            </StackPanel>
+                            <TextBox Text="{Binding CommentDraft, UpdateSourceTrigger=PropertyChanged}"
+                                     AcceptsReturn="True"
+                                     TextWrapping="Wrap"
+                                     VerticalScrollBarVisibility="Auto"
+                                     FontSize="13"
+                                     Padding="6"/>
+                        </DockPanel>
+                    </TabItem>
+                </TabControl>
+            </Grid>
+        </Grid>
+    </DockPanel>
+</Window>

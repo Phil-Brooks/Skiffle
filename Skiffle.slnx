@@ -1,0 +1,17 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+  </Configurations>
+  <Project Path="Skiffle.App/Skiffle.App.fsproj">
+    <Platform Project="x64" />
+  </Project>
+  <Project Path="Skiffle.Backend.Tests/Skiffle.Backend.Tests.fsproj">
+    <Platform Project="x64" />
+  </Project>
+  <Project Path="Skiffle.Backend/Skiffle.Backend.fsproj" Id="bd35fafd-27f8-42aa-8b8b-bf946aa74d10">
+    <Platform Project="x64" />
+  </Project>
+  <Project Path="Skiffle.Views/Skiffle.Views.csproj">
+    <Platform Project="x64" />
+  </Project>
+</Solution>
