@@ -2,6 +2,11 @@
   <Configurations>
     <Platform Name="x64" />
   </Configurations>
+  <Folder Name="/docs/">
+    <File Path="docs/Screenshot.png" />
+    <File Path="docs/skiffle-logo.jpg" />
+    <File Path="README.md" />
+  </Folder>
   <Project Path="Skiffle.App/Skiffle.App.fsproj">
     <Platform Project="x64" />
   </Project>
