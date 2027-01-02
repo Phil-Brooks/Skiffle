@@ -3,7 +3,7 @@
     <Platform Name="x64" />
   </Configurations>
   <Folder Name="/docs/">
-    <File Path="docs/creenshot.png" />
+    <File Path="docs/screenshot.png" />
     <File Path="docs/skiffle-logo.jpg" />
     <File Path="README.md" />
   </Folder>
